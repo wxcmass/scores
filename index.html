@@ -18,9 +18,12 @@
   .game { padding:10px 0; border-bottom:1px solid var(--line); }
   .team { display:flex; justify-content:space-between; gap:8px; }
   .win { font-weight:600; }
-  .status, #updated, .empty { color:var(--dim); font-size:14px; }
-  .live { color:var(--live); font-weight:600; }
+  .status, #updated, .empty, .odds { color:var(--dim); font-size:14px; }
+  .clock { color:var(--live); font-weight:600; font-size:22px; font-variant-numeric:tabular-nums; }
   .score { font-variant-numeric:tabular-nums; }
+  .odds { margin-top:6px; }
+  .bar { height:4px; background:var(--line); margin-top:2px; }
+  .bar div { height:100%; background:var(--live); }
 </style>
 </head>
 <body>
@@ -38,7 +41,7 @@ const LEAGUES = [
   { name: "College football Top 25", path: "football/college-football", query: "?groups=80&limit=300", ranked: true },
   { name: "College basketball Top 25", path: "basketball/mens-college-basketball", query: "?groups=50&limit=400", ranked: true }
 ];
-const last = {};  // keeps old scores if a refresh fails
+const last = {};
 
 function el(tag, cls, text) {
   const node = document.createElement(tag);
@@ -49,29 +52,43 @@ function el(tag, cls, text) {
 
 const isRanked = t => t.curatedRank && t.curatedRank.current >= 1 && t.curatedRank.current <= 25;
 
-async function load(league) {
-  const res = await fetch(BASE + league.path + "/scoreboard" + (league.query || ""), { cache: "no-store" });
+async function getJSON(url) {
+  const res = await fetch(url, { cache: "no-store" });
   if (!res.ok) throw new Error(res.status);
-  const data = await res.json();
+  return res.json();
+}
+
+async function load(league) {
+  const data = await getJSON(BASE + league.path + "/scoreboard" + (league.query || ""));
   const week = 7 * 24 * 60 * 60 * 1000;
-  return (data.events || []).filter(e =>
-    Math.abs(new Date(e.date) - Date.now()) < week &&   // hides stale offseason games
+  const games = (data.events || []).filter(e =>
+    Math.abs(new Date(e.date) - Date.now()) < week &&
     (!league.ranked || e.competitions[0].competitors.some(isRanked))
   );
+  // Win expectancy comes from each live game's detail feed
+  await Promise.all(games.filter(g => g.status.type.state === "in").map(async g => {
+    try {
+      const detail = await getJSON(BASE + league.path + "/summary?event=" + g.id);
+      const list = detail.winprobability;
+      if (list && list.length) g.homeChance = list[list.length - 1].homeWinPercentage;
+    } catch (err) { console.error(g.id, err); }
+  }));
+  return games;
 }
 
 function gameCard(event, ranked) {
   const type = event.status.type;
   const card = el("div", "game");
-  const when = new Date(event.date).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
-  const day = new Date(event.date).toLocaleDateString([], { weekday: "short" });
+  const date = new Date(event.date);
   let status = type.shortDetail;
-  if (type.name === "STATUS_SCHEDULED") status = when;
-  else if (type.state === "post") status = type.shortDetail + ", " + day;
-  card.append(el("div", type.state === "in" ? "status live" : "status", status));
+  if (type.name === "STATUS_SCHEDULED")
+    status = date.toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
+  else if (type.state === "post")
+    status += ", " + date.toLocaleDateString([], { weekday: "short" });
+  card.append(el("div", type.state === "in" ? "clock" : "status", status));
 
   const teams = [...event.competitions[0].competitors]
-    .sort((a, b) => (a.homeAway === "away" ? -1 : 1));   // away on top
+    .sort((a, b) => (a.homeAway === "away" ? -1 : 1));
   for (const t of teams) {
     const row = el("div", t.winner ? "team win" : "team");
     const rank = ranked && isRanked(t) ? t.curatedRank.current + " " : "";
@@ -79,39 +96,11 @@ function gameCard(event, ranked) {
     row.append(el("span", "score", type.state === "pre" ? "" : t.score));
     card.append(row);
   }
-  return card;
-}
 
-async function refresh() {
-  let failed = 0;
-  await Promise.all(LEAGUES.map(async league => {
-    try { last[league.name] = await load(league); }
-    catch (err) { failed++; console.error(league.name, err); }
-  }));
-
-  const board = document.getElementById("board");
-  board.replaceChildren();
-  for (const league of LEAGUES) {
-    board.append(el("h2", "", league.name));
-    const games = last[league.name];
-    if (!games || !games.length) {
-      board.append(el("p", "empty", games ? "No games right now." : "Couldn't load. Retrying in a minute."));
-      continue;
-    }
-    const order = { in: 0, pre: 1, post: 2 };   // live games first
-    const grid = el("div", "grid");
-    [...games]
-      .sort((a, b) => order[a.status.type.state] - order[b.status.type.state])
-      .forEach(g => grid.append(gameCard(g, league.ranked)));
-    board.append(grid);
-  }
-  document.getElementById("updated").textContent =
-    (failed ? "Some scores may be out of date. Checked " : "Updated ") + new Date().toLocaleTimeString();
-}
-
-refresh();
-setInterval(refresh, 60000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
-</script>
-</body>
-</html>
+  if (type.state === "in" && typeof event.homeChance === "number") {
+    const homeLeads = event.homeChance >= 0.5;
+    const pct = Math.round((homeLeads ? event.homeChance : 1 - event.homeChance) * 100);
+    const favorite = teams.find(t => t.homeAway === (homeLeads ? "home" : "away"));
+    card.append(el("div", "odds", favorite.team.abbreviation + " " + pct + "% to win"));
+    const bar = el("div", "bar");
+    const fill =
