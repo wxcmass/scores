@@ -142,5 +142,35 @@ refresh();
 setInterval(refresh, 60000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 </script>
+  <style>
+  body { max-width:none; margin:0; padding:8px; overflow:hidden; }
+  h1 { display:none; }
+  h2 { margin:6px 0 0; font-size:15px; break-after:avoid; }
+  #board { column-width:170px; column-gap:16px; transform-origin:top left; }
+  .grid { display:block; }
+  .game { padding:3px 0; break-inside:avoid; line-height:1.15; }
+  .clock { font-size:17px; }
+  .odds { margin-top:2px; }
+</style>
+<script>
+function fit() {
+  const board = document.getElementById("board");
+  const height = window.innerHeight - board.offsetTop - 8;
+  const width = document.documentElement.clientWidth - 16;
+  let low = 0.1, high = 1.6;
+  for (let i = 0; i < 12; i++) {
+    const size = (low + high) / 2;
+    board.style.width = width / size + "px";
+    if (board.scrollHeight * size <= height) low = size;
+    else high = size;
+  }
+  board.style.width = width / low + "px";
+  board.style.transform = "scale(" + low + ")";
+}
+new MutationObserver(fit).observe(document.getElementById("board"), { childList: true });
+window.addEventListener("resize", fit);
+document.fonts.ready.then(fit);
+fit();
+</script>
 </body>
 </html>
