@@ -102,5 +102,45 @@ function gameCard(event, ranked) {
     const pct = Math.round((homeLeads ? event.homeChance : 1 - event.homeChance) * 100);
     const favorite = teams.find(t => t.homeAway === (homeLeads ? "home" : "away"));
     card.append(el("div", "odds", favorite.team.abbreviation + " " + pct + "% to win"));
-    const bar = el("div", "bar");
-    const fill =
+        const bar = el("div", "bar");
+    const fill = el("div");
+    fill.style.width = pct + "%";
+    bar.append(fill);
+    card.append(bar);
+  }
+  return card;
+}
+
+async function refresh() {
+  let failed = 0;
+  await Promise.all(LEAGUES.map(async league => {
+    try { last[league.name] = await load(league); }
+    catch (err) { failed++; console.error(league.name, err); }
+  }));
+
+  const board = document.getElementById("board");
+  board.replaceChildren();
+  for (const league of LEAGUES) {
+    board.append(el("h2", "", league.name));
+    const games = last[league.name];
+    if (!games || !games.length) {
+      board.append(el("p", "empty", games ? "No games right now." : "Couldn't load. Retrying in a minute."));
+      continue;
+    }
+    const order = { in: 0, pre: 1, post: 2 };
+    const grid = el("div", "grid");
+    [...games]
+      .sort((a, b) => order[a.status.type.state] - order[b.status.type.state])
+      .forEach(g => grid.append(gameCard(g, league.ranked)));
+    board.append(grid);
+  }
+  document.getElementById("updated").textContent =
+    (failed ? "Some scores may be out of date. Checked " : "Updated ") + new Date().toLocaleTimeString();
+}
+
+refresh();
+setInterval(refresh, 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+</script>
+</body>
+</html>
