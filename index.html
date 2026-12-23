@@ -10,36 +10,43 @@
   @media (prefers-color-scheme: dark) {
     :root { --bg:#12171c; --ink:#eef1f3; --dim:#929da6; --line:#2a333b; --live:#ff6b6b; }
   }
-  body { margin:0 auto; max-width:1000px; padding:24px 16px; background:var(--bg); color:var(--ink);
+  * { box-sizing:border-box; }
+  html, body { height:100%; margin:0; overflow:hidden; }
+  body { display:flex; flex-direction:column; padding:6px 32px; background:var(--bg); color:var(--ink);
          font:17px "Barlow Semi Condensed", "Arial Narrow", sans-serif; }
-  h1 { margin:0; font-size:28px; }
-  h2 { margin:32px 0 0; font-size:20px; border-bottom:2px solid var(--ink); padding-bottom:4px; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); column-gap:24px; }
-  .game { padding:10px 0; border-bottom:1px solid var(--line); }
-  .team { display:flex; justify-content:space-between; gap:8px; }
+  .half { flex:1; min-height:0; display:flex; flex-direction:column; overflow:hidden; padding:4px 0; }
+  .half + .half { border-top:3px solid var(--ink); }
+  h1 { margin:0 0 4px; font-size:18px; }
+  h2 { margin:0; font-size:15px; border-bottom:1px solid var(--ink); }
+  .area { flex:1; min-height:0; }
+  .board { display:flex; align-items:flex-start; gap:28px; width:max-content; transform-origin:top left; }
+  .grid { display:grid; grid-auto-flow:column; grid-auto-columns:160px; column-gap:14px; align-items:start; }
+  .game { padding:3px 0; line-height:1.15; border-bottom:1px solid var(--line); }
+  .team { display:flex; justify-content:space-between; gap:8px; white-space:nowrap; }
   .win { font-weight:600; }
-  .status, #updated, .empty, .odds { color:var(--dim); font-size:14px; }
-  .clock { color:var(--live); font-weight:600; font-size:22px; font-variant-numeric:tabular-nums; }
-  .score { font-variant-numeric:tabular-nums; }
-  .odds { margin-top:6px; }
-  .bar { height:4px; background:var(--line); margin-top:2px; }
+  .status, .odds, .empty, #updated { color:var(--dim); font-size:13px; }
+  .clock { color:var(--live); font-weight:600; font-size:17px; }
+  .score, .clock { font-variant-numeric:tabular-nums; }
+  .bar { height:3px; background:var(--line); }
   .bar div { height:100%; background:var(--live); }
+  #updated { text-align:right; }
 </style>
 </head>
 <body>
-<h1>Scores</h1>
+<section class="half"><h1>Live and final</h1><div class="area"><div class="board" id="played"></div></div></section>
+<section class="half"><h1>Coming up</h1><div class="area"><div class="board" id="upcoming"></div></div></section>
 <div id="updated">Loading…</div>
-<main id="board"></main>
 
 <script>
 const BASE = "https://site.api.espn.com/apis/site/v2/sports/";
+const DAY = 24 * 60 * 60 * 1000;
 const LEAGUES = [
   { name: "NFL", path: "football/nfl" },
   { name: "NBA", path: "basketball/nba" },
   { name: "MLB", path: "baseball/mlb" },
   { name: "NHL", path: "hockey/nhl" },
-  { name: "College football Top 25", path: "football/college-football", query: "?groups=80&limit=300", ranked: true },
-  { name: "College basketball Top 25", path: "basketball/mens-college-basketball", query: "?groups=50&limit=400", ranked: true }
+  { name: "College football", path: "football/college-football", query: "groups=80&limit=300", ranked: true },
+  { name: "College basketball", path: "basketball/mens-college-basketball", query: "groups=50&limit=400", ranked: true }
 ];
 const last = {};
 
@@ -53,19 +60,27 @@ function el(tag, cls, text) {
 const isRanked = t => t.curatedRank && t.curatedRank.current >= 1 && t.curatedRank.current <= 25;
 
 async function getJSON(url) {
-  const res = await fetch(url, { cache: "no-store" });
+  const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(15000) });
   if (!res.ok) throw new Error(res.status);
   return res.json();
 }
 
+function dayCode(offset) {
+  const d = new Date(Date.now() + offset * DAY);
+  return "" + d.getFullYear() + String(d.getMonth() + 1).padStart(2, "0") + String(d.getDate()).padStart(2, "0");
+}
+
 async function load(league) {
-  const data = await getJSON(BASE + league.path + "/scoreboard" + (league.query || ""));
-  const week = 7 * 24 * 60 * 60 * 1000;
-  const games = (data.events || []).filter(e =>
-    Math.abs(new Date(e.date) - Date.now()) < week &&
+  const base = BASE + league.path + "/scoreboard?" + (league.query || "");
+  // Current slate, plus yesterday and tomorrow
+  const feeds = await Promise.all([base, base + "&dates=" + dayCode(-1), base + "&dates=" + dayCode(1)].map(getJSON));
+  const byId = new Map();
+  feeds.forEach(f => (f.events || []).forEach(e => byId.set(e.id, e)));
+  const games = [...byId.values()].filter(e =>
+    Math.abs(new Date(e.date) - Date.now()) < 7 * DAY &&
     (!league.ranked || e.competitions[0].competitors.some(isRanked))
-  );
-  // Win expectancy comes from each live game's detail feed
+  ).sort((a, b) => new Date(a.date) - new Date(b.date));
+
   await Promise.all(games.filter(g => g.status.type.state === "in").map(async g => {
     try {
       const detail = await getJSON(BASE + league.path + "/summary?event=" + g.id);
@@ -98,11 +113,11 @@ function gameCard(event, ranked) {
   }
 
   if (type.state === "in" && typeof event.homeChance === "number") {
-    const homeLeads = event.homeChance >= 0.5;
-    const pct = Math.round((homeLeads ? event.homeChance : 1 - event.homeChance) * 100);
-    const favorite = teams.find(t => t.homeAway === (homeLeads ? "home" : "away"));
+    const home = event.homeChance >= 0.5;
+    const pct = Math.round((home ? event.homeChance : 1 - event.homeChance) * 100);
+    const favorite = teams.find(t => t.homeAway === (home ? "home" : "away"));
     card.append(el("div", "odds", favorite.team.abbreviation + " " + pct + "% to win"));
-        const bar = el("div", "bar");
+    const bar = el("div", "bar");
     const fill = el("div");
     fill.style.width = pct + "%";
     bar.append(fill);
@@ -111,70 +126,30 @@ function gameCard(event, ranked) {
   return card;
 }
 
-async function refresh() {
-  let failed = 0;
-  await Promise.all(LEAGUES.map(async league => {
-    try { last[league.name] = await load(league); }
-    catch (err) { failed++; console.error(league.name, err); }
-  }));
-
-  const board = document.getElementById("board");
+function draw(id, wanted) {
+  const board = document.getElementById(id);
   board.replaceChildren();
   for (const league of LEAGUES) {
-    board.append(el("h2", "", league.name));
-    const games = last[league.name];
-    if (!games || !games.length) {
-      board.append(el("p", "empty", games ? "No games right now." : "Couldn't load. Retrying in a minute."));
-      continue;
-    }
-    const order = { in: 0, pre: 1, post: 2 };
+    const games = (last[league.name] || []).filter(g => wanted(g.status.type.state));
+    if (!games.length) continue;   // empty sports take no space
+    games.sort((a, b) => (b.status.type.state === "in") - (a.status.type.state === "in"));
+    const column = el("div");
     const grid = el("div", "grid");
-    [...games]
-      .sort((a, b) => order[a.status.type.state] - order[b.status.type.state])
-      .forEach(g => grid.append(gameCard(g, league.ranked)));
-    board.append(grid);
+    games.forEach(g => grid.append(gameCard(g, league.ranked)));
+    column.append(el("h2", "", league.name), grid);
+    board.append(column);
   }
-  document.getElementById("updated").textContent =
-    (failed ? "Some scores may be out of date. Checked " : "Updated ") + new Date().toLocaleTimeString();
+  if (!board.children.length) board.append(el("div", "empty", "No games to show."));
+  fit(board);
 }
 
-refresh();
-setInterval(refresh, 60000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
-</script>
-  <style>
-  html, body { overflow:hidden; }
-  body { max-width:none; margin:0; padding:8px 32px; }
-  h1 { display:none; }
-  #board { display:flex; align-items:flex-start; gap:28px; width:max-content; transform-origin:top left; }
-  h2 { margin:0; font-size:15px; }
-  .grid { display:grid; grid-auto-flow:column; grid-auto-columns:160px; column-gap:14px; align-items:start; }
-  .empty { width:160px; }
-  .game { padding:3px 0; line-height:1.15; }
-  .clock { font-size:17px; }
-  .odds { margin-top:2px; }
-</style>
-<script>
-const board = document.getElementById("board");
-
-function fit() {
-  // Put each sport's heading and games together in one group
-  if (board.querySelector(":scope > h2")) {
-    const groups = [...board.querySelectorAll(":scope > h2")].map(h => {
-      const group = document.createElement("section");
-      group.append(h, h.nextElementSibling);
-      return group;
-    });
-    board.replaceChildren(...groups);
-  }
-  const width = document.documentElement.clientWidth - 64;
-  const height = window.innerHeight - board.offsetTop - 8;
+// Picks the column length that gives the biggest text without scrolling
+function fit(board) {
+  const { clientWidth: width, clientHeight: height } = board.parentElement;
   const setRows = n => board.querySelectorAll(".grid").forEach(g =>
     g.style.gridTemplateRows = "repeat(" + n + ", auto)");
-
-  // Try different column lengths and keep the one with the biggest text
   let best = { rows: 1, scale: 0 };
-  for (let rows = 1; rows <= 40; rows++) {
+  for (let rows = 1; rows <= 30; rows++) {
     setRows(rows);
     const scale = Math.min(1.6, width / board.offsetWidth, height / board.offsetHeight);
     if (scale > best.scale) best = { rows, scale };
@@ -183,10 +158,30 @@ function fit() {
   board.style.transform = "scale(" + best.scale + ")";
 }
 
-new MutationObserver(fit).observe(board, { childList: true });
-window.addEventListener("resize", fit);
-document.fonts.ready.then(fit);
-fit();
+function render() {
+  draw("played", state => state !== "pre");
+  draw("upcoming", state => state === "pre");
+}
+
+let busy = false;
+async function refresh() {
+  if (busy) return;
+  busy = true;
+  const failed = [];
+  await Promise.all(LEAGUES.map(async league => {
+    try { last[league.name] = await load(league); }
+    catch (err) { failed.push(league.name); console.error(league.name, err); }
+  }));
+  render();
+  document.getElementById("updated").textContent =
+    "Updated " + new Date().toLocaleTimeString() + (failed.length ? ". Couldn't load: " + failed.join(", ") : "");
+  busy = false;
+}
+
+refresh();
+setInterval(refresh, 60000);
+window.addEventListener("resize", render);
+document.fonts.ready.then(render);
 </script>
 </body>
 </html>
