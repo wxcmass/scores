@@ -143,31 +143,47 @@ setInterval(refresh, 60000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 </script>
   <style>
-  body { max-width:none; margin:0; padding:8px; overflow:hidden; }
+  html, body { overflow:hidden; }
+  body { max-width:none; margin:0; padding:8px 32px; }
   h1 { display:none; }
-  h2 { margin:6px 0 0; font-size:15px; break-after:avoid; }
-  #board { column-width:170px; column-gap:16px; transform-origin:top left; }
-  .grid { display:block; }
-  .game { padding:3px 0; break-inside:avoid; line-height:1.15; }
+  #board { display:flex; align-items:flex-start; gap:28px; width:max-content; transform-origin:top left; }
+  h2 { margin:0; font-size:15px; }
+  .grid { display:grid; grid-auto-flow:column; grid-auto-columns:160px; column-gap:14px; align-items:start; }
+  .empty { width:160px; }
+  .game { padding:3px 0; line-height:1.15; }
   .clock { font-size:17px; }
   .odds { margin-top:2px; }
 </style>
 <script>
+const board = document.getElementById("board");
+
 function fit() {
-  const board = document.getElementById("board");
-  const height = window.innerHeight - board.offsetTop - 8;
-  const width = document.documentElement.clientWidth - 16;
-  let low = 0.1, high = 1.6;
-  for (let i = 0; i < 12; i++) {
-    const size = (low + high) / 2;
-    board.style.width = width / size + "px";
-    if (board.scrollHeight * size <= height) low = size;
-    else high = size;
+  // Put each sport's heading and games together in one group
+  if (board.querySelector(":scope > h2")) {
+    const groups = [...board.querySelectorAll(":scope > h2")].map(h => {
+      const group = document.createElement("section");
+      group.append(h, h.nextElementSibling);
+      return group;
+    });
+    board.replaceChildren(...groups);
   }
-  board.style.width = width / low + "px";
-  board.style.transform = "scale(" + low + ")";
+  const width = document.documentElement.clientWidth - 64;
+  const height = window.innerHeight - board.offsetTop - 8;
+  const setRows = n => board.querySelectorAll(".grid").forEach(g =>
+    g.style.gridTemplateRows = "repeat(" + n + ", auto)");
+
+  // Try different column lengths and keep the one with the biggest text
+  let best = { rows: 1, scale: 0 };
+  for (let rows = 1; rows <= 40; rows++) {
+    setRows(rows);
+    const scale = Math.min(1.6, width / board.offsetWidth, height / board.offsetHeight);
+    if (scale > best.scale) best = { rows, scale };
+  }
+  setRows(best.rows);
+  board.style.transform = "scale(" + best.scale + ")";
 }
-new MutationObserver(fit).observe(document.getElementById("board"), { childList: true });
+
+new MutationObserver(fit).observe(board, { childList: true });
 window.addEventListener("resize", fit);
 document.fonts.ready.then(fit);
 fit();
