@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scores</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  :root { color-scheme: light dark; --bg:#fff; --ink:#17202a; --dim:#68737d; --line:#dde2e6; --live:#c62828; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12171c; --ink:#eef1f3; --dim:#929da6; --line:#2a333b; --live:#ff6b6b; }
+  }
+  body { margin:0 auto; max-width:1000px; padding:24px 16px; background:var(--bg); color:var(--ink);
+         font:17px "Barlow Semi Condensed", "Arial Narrow", sans-serif; }
+  h1 { margin:0; font-size:28px; }
+  h2 { margin:32px 0 0; font-size:20px; border-bottom:2px solid var(--ink); padding-bottom:4px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); column-gap:24px; }
+  .game { padding:10px 0; border-bottom:1px solid var(--line); }
+  .team { display:flex; justify-content:space-between; gap:8px; }
+  .win { font-weight:600; }
+  .status, #updated, .empty { color:var(--dim); font-size:14px; }
+  .live { color:var(--live); font-weight:600; }
+  .score { font-variant-numeric:tabular-nums; }
+</style>
+</head>
+<body>
+<h1>Scores</h1>
+<div id="updated">Loading…</div>
+<main id="board"></main>
+
+<script>
+const BASE = "https://site.api.espn.com/apis/site/v2/sports/";
+const LEAGUES = [
+  { name: "NFL", path: "football/nfl" },
+  { name: "NBA", path: "basketball/nba" },
+  { name: "MLB", path: "baseball/mlb" },
+  { name: "NHL", path: "hockey/nhl" },
+  { name: "College football Top 25", path: "football/college-football", query: "?groups=80&limit=300", ranked: true },
+  { name: "College basketball Top 25", path: "basketball/mens-college-basketball", query: "?groups=50&limit=400", ranked: true }
+];
+const last = {};  // keeps old scores if a refresh fails
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+const isRanked = t => t.curatedRank && t.curatedRank.current >= 1 && t.curatedRank.current <= 25;
+
+async function load(league) {
+  const res = await fetch(BASE + league.path + "/scoreboard" + (league.query || ""), { cache: "no-store" });
+  if (!res.ok) throw new Error(res.status);
+  const data = await res.json();
+  const week = 7 * 24 * 60 * 60 * 1000;
+  return (data.events || []).filter(e =>
+    Math.abs(new Date(e.date) - Date.now()) < week &&   // hides stale offseason games
+    (!league.ranked || e.competitions[0].competitors.some(isRanked))
+  );
+}
+
+function gameCard(event, ranked) {
+  const type = event.status.type;
+  const card = el("div", "game");
+  const when = new Date(event.date).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
+  const day = new Date(event.date).toLocaleDateString([], { weekday: "short" });
+  let status = type.shortDetail;
+  if (type.name === "STATUS_SCHEDULED") status = when;
+  else if (type.state === "post") status = type.shortDetail + ", " + day;
+  card.append(el("div", type.state === "in" ? "status live" : "status", status));
+
+  const teams = [...event.competitions[0].competitors]
+    .sort((a, b) => (a.homeAway === "away" ? -1 : 1));   // away on top
+  for (const t of teams) {
+    const row = el("div", t.winner ? "team win" : "team");
+    const rank = ranked && isRanked(t) ? t.curatedRank.current + " " : "";
+    row.append(el("span", "", rank + t.team.shortDisplayName));
+    row.append(el("span", "score", type.state === "pre" ? "" : t.score));
+    card.append(row);
+  }
+  return card;
+}
+
+async function refresh() {
+  let failed = 0;
+  await Promise.all(LEAGUES.map(async league => {
+    try { last[league.name] = await load(league); }
+    catch (err) { failed++; console.error(league.name, err); }
+  }));
+
+  const board = document.getElementById("board");
+  board.replaceChildren();
+  for (const league of LEAGUES) {
+    board.append(el("h2", "", league.name));
+    const games = last[league.name];
+    if (!games || !games.length) {
+      board.append(el("p", "empty", games ? "No games right now." : "Couldn't load. Retrying in a minute."));
+      continue;
+    }
+    const order = { in: 0, pre: 1, post: 2 };   // live games first
+    const grid = el("div", "grid");
+    [...games]
+      .sort((a, b) => order[a.status.type.state] - order[b.status.type.state])
+      .forEach(g => grid.append(gameCard(g, league.ranked)));
+    board.append(grid);
+  }
+  document.getElementById("updated").textContent =
+    (failed ? "Some scores may be out of date. Checked " : "Updated ") + new Date().toLocaleTimeString();
+}
+
+refresh();
+setInterval(refresh, 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+</script>
+</body>
+</html>
